@@ -1,0 +1,78 @@
+name: stock-issues
+
+on:
+  schedule:
+    # GitHub cron 은 UTC. 한국 시간 = UTC+9.
+    # 한국 장 월–금 09:00–15:30 KST = 00:00–06:30 UTC
+    - cron: "0,15,30,45 0-5 * * 1-5"
+    - cron: "0,30 6 * * 1-5"
+    # 미국 장 월–금 23:30–06:00 KST = 월–금 14:30–21:00 UTC
+    - cron: "30,45 14 * * 1-5"
+    - cron: "0,15,30,45 15-20 * * 1-5"
+    - cron: "0 21 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      test_webhook:
+        description: "웹훅 테스트 (빈 items 전송, 알림 없음, seen.json 변경 없음)"
+        type: boolean
+        default: false
+      force:
+        description: "장 시간이 아니어도 한·미 모두 검사"
+        type: boolean
+        default: true
+      dry_run:
+        description: "웹훅/상태 저장 없이 검사만 (로그로 결과 확인)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stock-issues
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 이슈 확인
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+          WEBHOOK_AUTH_HEADER: ${{ vars.WEBHOOK_AUTH_HEADER }}
+        run: |
+          set -e
+          args=""
+          if [ "${{ inputs.test_webhook }}" = "true" ]; then
+            args="--test-webhook"
+          else
+            if [ "${{ inputs.force }}" = "true" ]; then
+              args="$args --force"
+            fi
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              args="$args --dry-run"
+            fi
+          fi
+          # shellcheck disable=SC2086
+          python check_issues.py $args
+
+      - name: seen.json 저장
+        if: always() && github.event.inputs.test_webhook != 'true' && github.event.inputs.dry_run != 'true'
+        run: |
+          if [ -n "$(git status --porcelain seen.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add seen.json
+            git commit -m "update seen.json [skip ci]"
+            git pull --rebase
+            git push
+          fi
